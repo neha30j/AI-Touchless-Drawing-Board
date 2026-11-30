@@ -1,85 +1,98 @@
+"""AI Touchless Drawing Board: draw in the air with your index finger using a webcam."""
+
+import sys
+
 import cv2
-# Import the custom OOP classes we just built!
-from hand_tracking_module import HandDetector
+
 from canvas_module import PaintCanvas
+from hand_tracking_module import HandDetector
+
+WINDOW_NAME = "AI Touchless Drawing Board"
+CAMERA_INDEX = 0
+REQUESTED_WIDTH, REQUESTED_HEIGHT = 1280, 720
+
+# MediaPipe hand landmark indices
+INDEX_TIP, INDEX_PIP = 8, 6
+MIDDLE_TIP, MIDDLE_PIP = 12, 10
+
+
+def open_camera(index=CAMERA_INDEX):
+    """Open the webcam; on Windows fall back to DirectShow if the default backend fails."""
+    cap = cv2.VideoCapture(index)
+    if not cap.isOpened() and sys.platform.startswith("win"):
+        cap = cv2.VideoCapture(index, cv2.CAP_DSHOW)
+    if not cap.isOpened():
+        return None
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, REQUESTED_WIDTH)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, REQUESTED_HEIGHT)
+    return cap
+
 
 def main():
-    print("Program started")
-    # 1. Initialize our Webcam (0 is usually the default built-in camera)
-    cap = cv2.VideoCapture(0)
-    print("Webcam initialized")
-    cap.set(3, 1280) # Set frame width to 1280 pixels
-    cap.set(4, 720)  # Set frame height to 720 pixels
+    cap = open_camera()
+    if cap is None:
+        print(f"Error: could not open webcam {CAMERA_INDEX}. "
+              "Check that no other app is using it and that camera access is allowed.")
+        return 1
 
-    # 2. Instantiate our OOP Objects (creating actual objects from blueprints)
-    detector = HandDetector(detection_con=0.85) # High confidence so it doesn't glitch
-    print("MAIN: HandDetector object created")
-    paint_board = PaintCanvas(width=1280, height=720)
+    success, frame = cap.read()
+    if not success:
+        print("Error: the webcam opened but returned no image.")
+        cap.release()
+        return 1
 
-    print("AI Drawing Board is starting... Press 'q' on your keyboard to quit!")
+    # Size the canvas from the real frame: many webcams ignore the 1280x720 request
+    height, width = frame.shape[:2]
+    print(f"Camera resolution: {width}x{height}")
+    paint_board = PaintCanvas(width=width, height=height)
 
-    # 3. The Main Game/Application Loop starts
-    while True:
-        # Read a frame from the webcam
-        success, img = cap.read()
-        if not success:
-            break
+    print("AI Drawing Board started. Index finger = draw, index + middle = hover, "
+          "'c' = clear, 'q' or Esc = quit.")
 
-        # Flip the image horizontally so it acts like a mirror (natural for drawing)
-        img = cv2.flip(img, 1)
+    with HandDetector(detection_con=0.85) as detector:
+        try:
+            while True:
+                success, img = cap.read()
+                if not success:
+                    print("Webcam stream ended.")
+                    break
 
-        # Send the frame to our HandDetector object to look for hands
-        img = detector.find_hands(img)
-        
-        # Get the list of coordinates for all 21 points on the hand
-        lm_list = detector.find_position(img)
+                img = cv2.flip(img, 1)  # mirror view feels natural for drawing
+                img = detector.find_hands(img)
+                lm_list = detector.find_position(img)
 
-        if len(lm_list) != 0:
-            # Point #8 is the tip of your index finger
-            # lm_list[8] gives us [id, x, y]. We just want the X and Y coordinates:
-            x1, y1 = lm_list[8][1], lm_list[8][2]
-            
-            # Point #12 is the tip of your middle finger
-            x2, y2 = lm_list[12][1], lm_list[12][2]
+                if lm_list:
+                    x1, y1 = lm_list[INDEX_TIP][1], lm_list[INDEX_TIP][2]
+                    # A finger counts as "up" when its tip is above its middle joint (PIP)
+                    index_up = lm_list[INDEX_TIP][2] < lm_list[INDEX_PIP][2]
+                    middle_up = lm_list[MIDDLE_TIP][2] < lm_list[MIDDLE_PIP][2]
 
-            # CHECK FINGER STATUS: 
-            # In MediaPipe, if the tip is higher up the screen than the joint below it, the finger is UP.
-            index_finger_up = lm_list[8][2] < lm_list[6][2]
-            middle_finger_up = lm_list[12][2] < lm_list[10][2]
+                    if index_up and not middle_up:          # drawing mode
+                        cv2.circle(img, (x1, y1), 10, paint_board.brush_color, cv2.FILLED)
+                        paint_board.draw(img, x1, y1)
+                    elif index_up and middle_up:            # hover mode: move without drawing
+                        paint_board.reset_tracking()
+                        cv2.circle(img, (x1, y1), 10, (0, 255, 255), cv2.FILLED)
+                    else:                                   # any other hand pose: pen up
+                        paint_board.reset_tracking()
+                else:
+                    paint_board.reset_tracking()
 
-            # Mode A: Drawing Mode (Index finger is UP, Middle finger is DOWN)
-            if index_finger_up and not middle_finger_up:
-                # Draw a small circle on your finger tip to show it's tracking
-                cv2.circle(img, (x1, y1), 10, paint_board.brush_color, cv2.FILLED)
-                
-                # Call our PaintCanvas draw method
-                paint_board.draw(img, x1, y1)
+                cv2.imshow(WINDOW_NAME, paint_board.merge_with_feed(img))
 
-            # Mode B: Selection/Hover Mode (Both Index and Middle fingers are UP)
-            # This allows you to move your hand around without drawing lines everywhere
-            elif index_finger_up and middle_finger_up:
-                paint_board.reset_tracking() # Stop connecting lines
-                # Draw a different colored circle to show you are in "Selection Mode"
-                cv2.circle(img, (x1, y1), 10, (0, 255, 255), cv2.FILLED) 
+                key = cv2.waitKey(1) & 0xFF
+                if key in (ord("q"), 27):  # 'q' or Esc
+                    break
+                if key == ord("c"):
+                    paint_board.clear()
+                # Stop when the window is closed with the X button
+                if cv2.getWindowProperty(WINDOW_NAME, cv2.WND_PROP_VISIBLE) < 1:
+                    break
+        finally:
+            cap.release()
+            cv2.destroyAllWindows()
+    return 0
 
-        else:
-            # If no hand is visible on screen, reset tracking so it doesn't make messy random lines
-            paint_board.reset_tracking()
 
-        # Merge our drawn canvas lines with our live webcam video stream
-        final_img = paint_board.merge_with_feed(img)
-
-        # Display the final output in a window named "AI Touchless Drawing Board"
-        cv2.imshow("AI Touchless Drawing Board", final_img)
-
-        # 4. Keyboard Break shortcut: If you press the 'q' key, break out of the loop
-        if cv2.waitKey(1) & 0xFF == ord('q'):
-            break
-
-    # Clean up and close all windows once the loop finishes
-    cap.release()
-    cv2.destroyAllWindows()
-
-# This statement ensures our main function runs when we execute this file
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

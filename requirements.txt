@@ -1,0 +1,6 @@
+# Tested with Python 3.11, 3.12 and 3.13 (64-bit)
+mediapipe==1.2.3
+# mediapipe already depends on opencv-contrib-python, so use it instead of opencv-python.
+# Installing both puts two different "cv2" packages in the same environment and can break imports.
+opencv-contrib-python==5.1.0.95
+numpy>=1.26,<3

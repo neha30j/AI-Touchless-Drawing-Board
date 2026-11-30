@@ -1,52 +1,45 @@
-import numpy as np
+"""Persistent drawing layer that is blended on top of the live webcam image."""
+
 import cv2
+import numpy as np
+
 
 class PaintCanvas:
-    def __init__(self, width=1280, height=720):
+    def __init__(self, width=1280, height=720, brush_color=(255, 0, 0), brush_thickness=15):
         self.width = width
         self.height = height
-        
-        #Create a blank black canvas using NumPy (zeros mean black pixels)
-        # 3 channels stand for Blue, Green, Red (BGR color space)
+        self.brush_color = brush_color          # BGR, default blue
+        self.brush_thickness = brush_thickness
+        # Black canvas: every non-black pixel is treated as ink
         self.canvas = np.zeros((self.height, self.width, 3), np.uint8)
-        
-        # Set up default drawing settings
-        self.brush_color = (255, 0, 0) # Default color: Blue (represented as BGR)
-        self.brush_thickness = 15
-        
-        # xp and yp track the "Previous X" and "Previous Y" coordinates of your finger
-        # We start them at 0, 0
-        self.xp, self.yp = 0, 0
+        # Previous fingertip position; None means "start a new stroke"
+        self.xp, self.yp = None, None
 
-    # This method updates our line drawing based on the finger's current positions (x, y)
     def draw(self, img, x, y):
-        # If this is the very first frame or we just lifted our finger, 
-        # set previous points to current points so we don't draw a line from (0,0)
-        if self.xp == 0 and self.yp == 0:
+        """Continue the current stroke to (x, y) on both the live frame and the canvas."""
+        if self.xp is None:
             self.xp, self.yp = x, y
-
-        # Draw a line from the previous point (xp, yp) to the current point (x, y)
-        # We draw it on both the live camera feed (img) and our persistent canvas
         cv2.line(img, (self.xp, self.yp), (x, y), self.brush_color, self.brush_thickness)
         cv2.line(self.canvas, (self.xp, self.yp), (x, y), self.brush_color, self.brush_thickness)
-
-        # CRITICAL: Update previous points to be the current points for the next loop frame
         self.xp, self.yp = x, y
 
-    # This method resets tracking when you lift your hand or stop drawing
     def reset_tracking(self):
-        self.xp, self.yp = 0, 0
+        """End the current stroke so the next point does not connect to the old one."""
+        self.xp, self.yp = None, None
 
-    # This method merges our drawing canvas with the live webcam video feed
+    def clear(self):
+        """Erase everything that has been drawn."""
+        self.canvas[:] = 0
+        self.reset_tracking()
+
     def merge_with_feed(self, img):
-        # Convert our canvas to grayscale (black and white)
-        img_gray = cv2.cvtColor(self.canvas, cv2.COLOR_BGR2GRAY)
-        
-        # Create an inverse mask (flips black to white, and white lines to black)
-        _, img_inv = cv2.threshold(img_gray, 50, 255, cv2.THRESH_BINARY_INV)
-        img_inv = cv2.cvtColor(img_inv, cv2.COLOR_GRAY2BGR)
-        
-        # Combine the live camera frame and canvas using bitwise operations
-        img = cv2.bitwise_and(img, img_inv)
-        img = cv2.bitwise_or(img, self.canvas)
-        return img
+        """Overlay the drawing onto the camera frame (ink pixels replace camera pixels)."""
+        if img.shape[:2] != self.canvas.shape[:2]:
+            # Keep working if the camera resolution differs from the canvas size
+            self.canvas = cv2.resize(self.canvas, (img.shape[1], img.shape[0]),
+                                     interpolation=cv2.INTER_NEAREST)
+            self.height, self.width = img.shape[:2]
+        ink = np.any(self.canvas != 0, axis=2)  # works for any brush colour, including dark ones
+        out = img.copy()
+        out[ink] = self.canvas[ink]
+        return out
